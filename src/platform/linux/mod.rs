@@ -3,7 +3,7 @@
 //! Two backends are supported:
 //!
 //! - **X11** (native Xorg session, or XWayland when winit picked X11): full
-//!   functionality via `x11rb` — monitor enumeration (RandR), idle time
+//!   functionality via `x11rb`: monitor enumeration (RandR), idle time
 //!   (MIT-SCREEN-SAVER), fullscreen-app detection (`_NET_ACTIVE_WINDOW`),
 //!   forced window geometry, secondary dim overlays, pre-break toast and
 //!   global hotkeys (XGrabKey).

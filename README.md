@@ -23,7 +23,7 @@ Blink runs quietly in the system tray (or the Win11 overflow / “hidden icons�
 - Log rotation: the log file is capped at 1 MiB (rotates to `blink.log.1`)
 - Wall-clock work intervals (survives sleep / lock better than frame deltas)
 - Win32 chrome suppression so the overlay stays borderless and flat (on Linux the window skips the taskbar on X11 / uses borderless fullscreen on Wayland)
-- Settings window (tray **Settings**) for timings, sound, and launch on startup — a separate Win32 dialog on Windows, a separate egui window on Linux, so the tray timer keeps running
+- Settings window (tray **Settings**) for timings, sound, and launch on startup: a separate Win32 dialog on Windows, a separate egui window on Linux, so the tray timer keeps running
 - Optional launch on startup: `HKCU\...\Run` on Windows, an XDG autostart entry (`~/.config/autostart/blink.desktop`) on Linux
 - Timings also editable in `%APPDATA%\Blink\config.json` (Windows) or `~/.config/Blink/config.json` (Linux)
 
@@ -32,7 +32,7 @@ Blink runs quietly in the system tray (or the Win11 overflow / “hidden icons�
 - Windows or Linux (X11 or Wayland desktop session)
 - [Rust](https://rustup.rs/) (edition 2024 toolchain)
 
-The Linux build is pure Rust — **no system dev packages are required** (the tray uses the StatusNotifierItem D-Bus protocol, window control uses x11rb, logind events use zbus). At runtime on Linux, a sound player (`pw-play`, `paplay`, `ffplay`, or `aplay`) is used for chimes if installed; without one, Blink simply stays silent.
+The Linux build is pure Rust: **no system dev packages are required** (the tray uses the StatusNotifierItem D-Bus protocol, window control uses x11rb, logind events use zbus). At runtime on Linux, a sound player (`pw-play`, `paplay`, `ffplay`, or `aplay`) is used for chimes if installed; without one, Blink simply stays silent.
 
 ## Build and run
 
@@ -58,7 +58,7 @@ cargo test
 - **Wayland sessions**: the compositor owns window placement, so the break overlay asks for borderless fullscreen instead, idle time comes from systemd-logind (`IdleHint`), and suspend/lock come from logind over D-Bus. Global hotkeys, secondary-monitor dimming and the toast are not possible for ordinary Wayland clients and are skipped (with a one-time note in the log); use your desktop environment's shortcuts for break-now/pause there.
 - Single instance uses a Unix socket at `$XDG_RUNTIME_DIR/blink.sock`.
 - Config: `~/.config/Blink/config.json` (or `$XDG_CONFIG_HOME/Blink/config.json`); logs: `~/.local/state/Blink/blink.log` (or `$XDG_STATE_HOME/...`).
-- The tray icon needs a StatusNotifierItem host (KDE Plasma, GNOME with the AppIndicator extension, etc.). Without one, Blink still runs — only the tray menu is unavailable.
+- The tray icon needs a StatusNotifierItem host (KDE Plasma, GNOME with the AppIndicator extension, etc.). Without one, Blink still runs; only the tray menu is unavailable.
 
 ### Installer (MSI)
 

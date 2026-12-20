@@ -151,7 +151,7 @@ fn install_windows_exception_filter() {
         log(&format!(
             "UNHANDLED EXCEPTION code=0x{code:08X} (process will exit)"
         ));
-        // EXCEPTION_EXECUTE_HANDLER — but we exit ourselves.
+        // EXCEPTION_EXECUTE_HANDLER, but we exit ourselves.
         fatal_exit(code);
     }
 

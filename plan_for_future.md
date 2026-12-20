@@ -1,4 +1,4 @@
-# Blink — Future Feature Plan
+# Blink: Future Feature Plan
 
 Bigger features deferred from the `feat/improvements` branch. Quick wins (customizable
 overlay theme/message, DND schedule, quiet-mode defer toast, log rotation) are already
@@ -49,7 +49,7 @@ motivating. Currently there is zero feedback on behavior.
 **What:** Dynamically update the tray icon to show a progress ring or color shift as
 the next break approaches.
 
-**Why:** Currently the icon is static — users must hover for the tooltip to see time left.
+**Why:** Currently the icon is static; users must hover for the tooltip to see time left.
 
 **Implementation sketch:**
 - Generate 5 icon variants (0%, 25%, 50%, 75%, 100% progress) via `egui_extras` SVG
@@ -147,11 +147,11 @@ tested, and cross-platform.
 
 ## Priority Order
 
-1. Reduce Motion (#7) — lowest effort, accessibility win
-2. Portable Mode (#5) — low effort, useful for specific environments
-3. Long Break (#2) — medium effort, real ergonomic value
-4. Break Statistics (#1) — medium effort, motivational
-5. Tray Progress Icon (#3) — medium effort, nice polish
-6. Configurable Hotkeys (#4) — medium effort, platform-specific
-7. Multi-Monitor Overlay (#6) — highest effort
-8. Unified Settings Dialog (#8) — refactor, do last
+1. Reduce Motion (#7): lowest effort, accessibility win
+2. Portable Mode (#5): low effort, useful for specific environments
+3. Long Break (#2): medium effort, real ergonomic value
+4. Break Statistics (#1): medium effort, motivational
+5. Tray Progress Icon (#3): medium effort, nice polish
+6. Configurable Hotkeys (#4): medium effort, platform-specific
+7. Multi-Monitor Overlay (#6): highest effort
+8. Unified Settings Dialog (#8): refactor, do last

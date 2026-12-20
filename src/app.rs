@@ -250,7 +250,7 @@ impl EyeSaverApp {
             return;
         }
 
-        // Physical coords only — layout.break_monitor() is logical and must not mix in.
+        // Physical coords only; layout.break_monitor() is logical and must not mix in.
         if let Some(monitor) = cursor_monitor_bounds() {
             let self_hwnd = hwnd_isize_from_frame(frame);
             if other_fullscreen_window_on_monitor(monitor, self_hwnd) {
@@ -275,7 +275,7 @@ impl EyeSaverApp {
         // Quiet-mode defer notification takes priority over the pre-break warning.
         if let Some(until) = self.deferred_notify_until {
             if Instant::now() < until {
-                self.toast.show("Break deferred — fullscreen app in use");
+                self.toast.show("Break deferred: fullscreen app in use");
                 return;
             }
             self.deferred_notify_until = None;
