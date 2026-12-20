@@ -400,6 +400,9 @@ impl eframe::App for EyeSaverApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Deferred viewports are dropped unless re-registered every frame.
+        settings_dialog::keep_alive();
+
         if !(self.layout.break_layout() || self.session.is_active()) {
             return;
         }

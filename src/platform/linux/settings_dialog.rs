@@ -47,6 +47,25 @@ fn close_viewport() {
     }
 }
 
+/// Register the deferred viewport with egui. Must be called every frame while
+/// the dialog is open: egui drops deferred child viewports that are not
+/// re-registered during the parent's pass.
+fn register(state: &Arc<Mutex<DialogState>>) {
+    let Some(ctx) = EGUI_CTX.get() else {
+        crate::logutil::log("settings: EGUI_CTX not set, cannot show window");
+        return;
+    };
+    let builder = egui::ViewportBuilder::default()
+        .with_title("Blink Settings")
+        .with_inner_size([400.0, 720.0])
+        .with_min_inner_size([340.0, 520.0])
+        .with_transparent(false);
+    let state = state.clone();
+    ctx.show_viewport_deferred(viewport_id(), builder, move |ui, _class| {
+        render(ui, &state);
+    });
+}
+
 /// Open (or refresh) the settings window with `config` as the initial values.
 pub fn open(config: &UserConfig) {
     let state = dialog();
@@ -56,16 +75,17 @@ pub fn open(config: &UserConfig) {
         d.result = None;
         d.open = true;
     }
-    let Some(ctx) = EGUI_CTX.get() else {
-        return;
-    };
-    let builder = egui::ViewportBuilder::default()
-        .with_title("Blink Settings")
-        .with_inner_size([400.0, 720.0])
-        .with_min_inner_size([340.0, 520.0]);
-    ctx.show_viewport_deferred(viewport_id(), builder, move |ui, _class| {
-        render(ui, &state);
-    });
+    crate::logutil::log("settings: opening settings window");
+    register(&state);
+}
+
+/// Re-register the deferred viewport for this frame; call from the root ui.
+pub fn keep_alive() {
+    let state = dialog();
+    let open = state.lock().map(|d| d.open).unwrap_or(false);
+    if open {
+        register(&state);
+    }
 }
 
 /// Close the dialog (as if the user cancelled).
