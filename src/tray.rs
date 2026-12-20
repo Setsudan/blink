@@ -1,25 +1,34 @@
+//! System tray icon, tooltip, and menu actions.
+
 use std::time::Duration;
 
-use eframe::egui;
 use tray_icon::{
-    menu::{
-        CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
-    },
     Icon, TrayIcon, TrayIconBuilder,
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu},
 };
 
+/// Menu actions polled from the tray on the UI thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
+    /// Start a break immediately.
     BreakNow,
+    /// Restart the full work interval and reset snoozes.
     SkipNextBreak,
+    /// Push the next break out by five minutes.
     PostponeFiveMinutes,
+    /// Pause or resume the work timer.
     TogglePause,
+    /// Pause until `Duration` elapses, then auto-resume.
     PauseFor(Duration),
+    /// Toggle chime playback and persist the choice.
     ToggleSound,
+    /// Open the platform settings dialog.
     OpenSettings,
+    /// Quit the process.
     Quit,
 }
 
+/// Tray icon plus menu state. Construction fails when the host has no tray.
 pub struct AppTray {
     tray: TrayIcon,
     break_now_id: MenuId,
@@ -37,6 +46,7 @@ pub struct AppTray {
 }
 
 impl AppTray {
+    /// Create the tray icon and menu. `sound_enabled` sets the Sound checkbox.
     pub fn new(sound_enabled: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let icon = load_tray_icon()?;
         let menu = Menu::new();
@@ -95,6 +105,7 @@ impl AppTray {
         })
     }
 
+    /// Drain pending menu events into app actions.
     pub fn poll(&self) -> Vec<TrayAction> {
         MenuEvent::receiver()
             .try_iter()
@@ -124,6 +135,7 @@ impl AppTray {
             .collect()
     }
 
+    /// Update the Pause/Resume menu label.
     pub fn set_paused(&mut self, paused: bool) {
         if self.paused == paused {
             return;
@@ -133,10 +145,12 @@ impl AppTray {
         self.pause_item.set_text(label);
     }
 
+    /// Sync the Sound checkbox with config.
     pub fn set_sound_enabled(&self, enabled: bool) {
         self.sound_item.set_checked(enabled);
     }
 
+    /// Update the hover tooltip. No-ops when the text is unchanged.
     pub fn set_tooltip(&mut self, text: &str) {
         if self.last_tooltip == text {
             return;
@@ -148,15 +162,10 @@ impl AppTray {
 }
 
 fn load_tray_icon() -> Result<Icon, Box<dyn std::error::Error>> {
-    let svg = include_str!("../assets/eye.svg").replace("currentColor", "#3a7fc4");
-    let image = egui_extras::image::load_svg_bytes_with_size(
-        svg.as_bytes(),
-        egui::load::SizeHint::Size {
-            width: 32,
-            height: 32,
-            maintain_aspect_ratio: true,
-        },
-        &Default::default(),
+    let image = crate::assets::rasterize_svg(
+        include_str!("../assets/eye.svg"),
+        "#3a7fc4",
+        crate::config::TRAY_ICON_PX,
     )?;
 
     let [width, height] = image.size;

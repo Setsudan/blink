@@ -6,8 +6,8 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 static ALIVE: AtomicBool = AtomicBool::new(true);
 static LOG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -15,33 +15,21 @@ static LOG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Max log file size before rotation (1 MiB).
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
+/// False after a panic or fatal exit so background threads can stop.
 pub fn alive() -> bool {
     ALIVE.load(Ordering::SeqCst)
 }
 
+/// Mark the process as shutting down.
 pub fn mark_dead() {
     ALIVE.store(false, Ordering::SeqCst);
 }
 
 fn log_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        let appdata = std::env::var_os("APPDATA")?;
-        Some(PathBuf::from(appdata).join("Blink").join("blink.log"))
-    }
-    #[cfg(not(windows))]
-    {
-        // XDG state dir: $XDG_STATE_HOME or ~/.local/state
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| !p.as_os_str().is_empty())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
-            })?;
-        Some(base.join("Blink").join("blink.log"))
-    }
+    crate::paths::log_path()
 }
 
+/// Open the log file, write a start marker, and install panic/exception hooks.
 pub fn init() {
     let path = log_path();
     if let Some(ref path) = path {
@@ -78,6 +66,7 @@ pub fn init() {
     install_windows_exception_filter();
 }
 
+/// Append `msg` to stderr and the log file.
 pub fn log(msg: &str) {
     let line = format!(
         "[{}] {}\n",
@@ -123,6 +112,7 @@ fn chrono_like_timestamp() -> String {
     format!("unix:{ok}")
 }
 
+/// Log a fatal code and terminate the process.
 pub fn fatal_exit(code: u32) -> ! {
     mark_dead();
     log(&format!("fatal_exit({code})"));
@@ -137,7 +127,7 @@ pub fn fatal_exit(code: u32) -> ! {
 #[cfg(windows)]
 fn install_windows_exception_filter() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
-        SetUnhandledExceptionFilter, EXCEPTION_POINTERS,
+        EXCEPTION_POINTERS, SetUnhandledExceptionFilter,
     };
 
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {

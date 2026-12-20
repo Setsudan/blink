@@ -1,23 +1,29 @@
+//! App orchestration: session clock, tray, settings, overlays, and chimes.
+//!
+//! Idle timing is wall-clock (`Instant`). Overlay fade phases advance with
+//! frame `dt`. Quiet mode defers a due break while another app is fullscreen.
+
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 
 use crate::assets::IconSet;
 use crate::audio::{ChimeKind, ChimePlayer};
-use crate::config::QUIET_DEFER_SECS;
+use crate::config::{DEFER_TOAST_SECS, POSTPONE_SECS, QUIET_DEFER_SECS, WAKE_INTERVAL_MS};
 use crate::domain::{BreakEvent, BreakSession};
-use crate::platform::{
-    autostart_sync, cursor_monitor_bounds, hwnd_isize_from_frame,
-    other_fullscreen_window_on_monitor, seconds_since_last_input, settings_dialog, system_events,
-    PreBreakToast, SecondaryDimOverlays,
-};
 use crate::logutil;
+use crate::platform::{
+    PreBreakToast, SecondaryDimOverlays, autostart_sync, cursor_monitor_bounds,
+    native_window_id_from_frame, other_fullscreen_window_on_monitor, seconds_since_last_input,
+    settings_dialog, system_events,
+};
 use crate::tray::{AppTray, TrayAction};
-use crate::ui::{paint_break_overlay, UiAction};
+use crate::ui::{UiAction, paint_break_overlay};
 use crate::user_config::UserConfig;
 use crate::viewport::LayoutState;
 
-pub struct EyeSaverApp {
+/// Application state: break session, tray, overlays, and platform extras.
+pub struct BlinkApp {
     time: f64,
     icons: IconSet,
     session: BreakSession,
@@ -28,21 +34,23 @@ pub struct EyeSaverApp {
     /// Wall-clock stamp of the first lock/suspend event; SystemTime survives S3 sleep.
     away_since: Option<SystemTime>,
     toast: PreBreakToast,
-    warned_for: Option<Instant>,
+    /// Scheduled break instant that already triggered a pre-break warning.
+    warned_break_at: Option<Instant>,
     /// Show a "break deferred" toast until this instant (quiet mode notification).
     deferred_notify_until: Option<Instant>,
 }
 
-impl EyeSaverApp {
+impl BlinkApp {
+    /// Build the tray app, load config, and start platform listeners.
     pub fn new(ctx: &egui::Context) -> Self {
-        // Off-screen 1x1 windows lose winit WaitUntil wakeups; keep a cheap heartbeat.
+        // Off-screen idle windows lose winit WaitUntil wakeups; keep a cheap heartbeat.
         // Stops when logutil marks the process dead so a crash cannot leave a zombie.
         let wake_ctx = ctx.clone();
         std::thread::Builder::new()
             .name("blink-wake".into())
             .spawn(move || {
                 while logutil::alive() {
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_millis(WAKE_INTERVAL_MS));
                     if !logutil::alive() {
                         break;
                     }
@@ -78,7 +86,7 @@ impl EyeSaverApp {
             chime: ChimePlayer::new(),
             away_since: None,
             toast: PreBreakToast::new(),
-            warned_for: None,
+            warned_break_at: None,
             deferred_notify_until: None,
         }
     }
@@ -119,7 +127,7 @@ impl EyeSaverApp {
                 TrayAction::BreakNow => self.start_break_now(),
                 TrayAction::SkipNextBreak => self.session.skip_next_break(),
                 TrayAction::PostponeFiveMinutes => {
-                    self.session.defer_break(Duration::from_secs(300));
+                    self.session.defer_break(Duration::from_secs(POSTPONE_SECS));
                 }
                 TrayAction::TogglePause => self.toggle_pause(),
                 TrayAction::PauseFor(duration) => self.session.pause_for(Some(duration)),
@@ -162,14 +170,12 @@ impl EyeSaverApp {
     fn drain_system_events(&mut self) {
         for event in system_events::drain() {
             match event {
-                system_events::SystemEvent::Suspend
-                | system_events::SystemEvent::SessionLock => {
+                system_events::SystemEvent::Suspend | system_events::SystemEvent::SessionLock => {
                     if self.away_since.is_none() {
                         self.away_since = Some(SystemTime::now());
                     }
                 }
-                system_events::SystemEvent::Resume
-                | system_events::SystemEvent::SessionUnlock => {
+                system_events::SystemEvent::Resume | system_events::SystemEvent::SessionUnlock => {
                     if should_reset_after_away(
                         self.away_since,
                         SystemTime::now(),
@@ -196,7 +202,7 @@ impl EyeSaverApp {
         match event {
             BreakEvent::Started => {
                 self.toast.hide();
-                self.warned_for = None;
+                self.warned_break_at = None;
                 self.play_chime_if_enabled(ChimeKind::Blink);
             }
             BreakEvent::Completed => self.play_chime_if_enabled(ChimeKind::Thanks),
@@ -250,14 +256,15 @@ impl EyeSaverApp {
             return;
         }
 
-        // Physical coords only; layout.break_monitor() is logical and must not mix in.
+        // Physical coords only; layout stores a separate logical monitor for egui.
         if let Some(monitor) = cursor_monitor_bounds() {
-            let self_hwnd = hwnd_isize_from_frame(frame);
-            if other_fullscreen_window_on_monitor(monitor, self_hwnd) {
+            let self_id = native_window_id_from_frame(frame);
+            if other_fullscreen_window_on_monitor(monitor, self_id) {
                 self.session
                     .defer_break(Duration::from_secs_f64(QUIET_DEFER_SECS));
                 logutil::log("quiet mode: break deferred (fullscreen app detected)");
-                self.deferred_notify_until = Some(Instant::now() + Duration::from_secs(5));
+                self.deferred_notify_until =
+                    Some(Instant::now() + Duration::from_secs(DEFER_TOAST_SECS));
                 return;
             }
         }
@@ -287,23 +294,23 @@ impl EyeSaverApp {
             && !self.session.is_paused()
             && self.session.warning_due(config.warn_before_secs);
         if !due {
-            // Clear warned_for too so a postponed break warns again.
-            self.warned_for = None;
+            // Clear warned_break_at so a postponed break warns again.
+            self.warned_break_at = None;
             self.toast.hide();
             return;
         }
 
         let text = warning_text(self.session.secs_until_break());
-        if self.warned_for != Some(self.session.scheduled_break_at()) {
+        if self.warned_break_at != Some(self.session.scheduled_break_at()) {
             // Do not warn over fullscreen apps, mirroring the break quiet check.
             if let Some(monitor) = cursor_monitor_bounds() {
-                let self_hwnd = hwnd_isize_from_frame(frame);
-                if other_fullscreen_window_on_monitor(monitor, self_hwnd) {
+                let self_id = native_window_id_from_frame(frame);
+                if other_fullscreen_window_on_monitor(monitor, self_id) {
                     return;
                 }
             }
             self.toast.show(&text);
-            self.warned_for = Some(self.session.scheduled_break_at());
+            self.warned_break_at = Some(self.session.scheduled_break_at());
         } else {
             self.toast.set_text(&text);
         }
@@ -342,7 +349,9 @@ fn tooltip_text(
             let secs = remaining.ceil() as u64;
             let mins = secs / 60;
             let rem = secs % 60;
-            return format!("Blink  paused · resumes in {mins}m {rem:02}s · {snoozes} snoozes left");
+            return format!(
+                "Blink  paused · resumes in {mins}m {rem:02}s · {snoozes} snoozes left"
+            );
         }
         format!("Blink  paused · {snoozes} snoozes left")
     } else if active {
@@ -359,7 +368,7 @@ fn tooltip_text(
     }
 }
 
-impl eframe::App for EyeSaverApp {
+impl eframe::App for BlinkApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
     }

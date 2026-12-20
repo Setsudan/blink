@@ -1,15 +1,26 @@
+//! Break finite-state machine.
+//!
+//! Idle scheduling uses wall-clock `Instant` so sleep and lock do not depend on
+//! frame deltas. Overlay phases (`Prepare` through `FadeOut`) advance with `dt`.
+//! A large `dt` advances only one overlay phase so a hitch cannot skip the hold.
+
 use std::time::{Duration, Instant};
 
 use crate::easing::smoothstep;
 use crate::user_config::UserConfig;
 
+/// Overlay lifecycle. Idle is the between-breaks state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BreakPhase {
+    /// Waiting for the next break.
     Idle,
     /// Expand to fullscreen while staying fully transparent, so resize never flashbangs.
     Prepare,
+    /// Overlay opacity rising toward hold.
     FadeIn,
+    /// Break countdown.
     Hold,
+    /// Overlay opacity falling back to idle.
     FadeOut,
 }
 
@@ -21,6 +32,7 @@ pub enum BreakEvent {
     Completed,
 }
 
+/// Break policy: schedule, pause, snooze, DND, and overlay phases.
 #[derive(Debug)]
 pub struct BreakSession {
     config: UserConfig,
@@ -37,6 +49,7 @@ pub struct BreakSession {
 }
 
 impl BreakSession {
+    /// Start idle and schedule the first break after `config.work_secs`.
     pub fn new(config: UserConfig) -> Self {
         let work = duration_secs(config.work_secs);
         Self {
@@ -51,10 +64,12 @@ impl BreakSession {
         }
     }
 
+    /// Current config, including values applied from settings.
     pub fn config(&self) -> &UserConfig {
         &self.config
     }
 
+    /// Update only the sound flag. Used by the tray Sound checkbox.
     pub fn set_sound_enabled(&mut self, enabled: bool) {
         self.config.sound_enabled = enabled;
     }
@@ -64,30 +79,37 @@ impl BreakSession {
         self.config = config.sanitized();
     }
 
+    /// Current overlay phase.
     pub fn phase(&self) -> BreakPhase {
         self.phase
     }
 
+    /// Seconds elapsed in the current overlay phase.
     pub fn phase_t(&self) -> f64 {
         self.phase_t
     }
 
+    /// True while the overlay is preparing, fading, or holding.
     pub fn is_active(&self) -> bool {
         self.phase != BreakPhase::Idle
     }
 
+    /// True while the work timer is paused.
     pub fn is_paused(&self) -> bool {
         self.paused_remaining.is_some()
     }
 
+    /// Snoozes still available in this work cycle.
     pub fn snoozes_remaining(&self) -> u32 {
         self.config.max_snoozes.saturating_sub(self.snoozes_used)
     }
 
+    /// True when another snooze is allowed.
     pub fn can_snooze(&self) -> bool {
         self.snoozes_used < self.config.max_snoozes
     }
 
+    /// Seconds until the next break. While paused this is the frozen remainder.
     pub fn secs_until_break(&self) -> f64 {
         if let Some(remaining) = self.paused_remaining {
             return remaining.as_secs_f64();
@@ -100,6 +122,7 @@ impl BreakSession {
             .as_secs_f64()
     }
 
+    /// Overlay opacity for the current phase, in 0..=HOLD_ALPHA.
     pub fn alpha(&self) -> f32 {
         match self.phase {
             BreakPhase::Idle | BreakPhase::Prepare => 0.0,
@@ -116,6 +139,7 @@ impl BreakSession {
         }
     }
 
+    /// Seconds left in the hold. During Prepare/FadeIn this is the full break length.
     pub fn hold_remaining(&self) -> f64 {
         match self.phase {
             BreakPhase::Hold => (self.config.break_secs - self.phase_t).max(0.0),
@@ -124,6 +148,7 @@ impl BreakSession {
         }
     }
 
+    /// Pause the work timer indefinitely.
     pub fn pause(&mut self) {
         self.pause_for(None);
     }
@@ -151,6 +176,7 @@ impl BreakSession {
         )
     }
 
+    /// Restore the remaining work interval captured at pause.
     pub fn resume(&mut self) {
         let Some(remaining) = self.paused_remaining.take() else {
             return;
@@ -159,6 +185,7 @@ impl BreakSession {
         self.next_break_at = Instant::now() + remaining;
     }
 
+    /// Start a break immediately from idle. Returns `Started` when it begins.
     pub fn start_break_now(&mut self) -> Option<BreakEvent> {
         if self.phase != BreakPhase::Idle {
             return None;
@@ -194,6 +221,7 @@ impl BreakSession {
             && self.secs_until_break() <= lead_secs
     }
 
+    /// Wall-clock instant of the currently scheduled idle break.
     pub fn scheduled_break_at(&self) -> Instant {
         self.next_break_at
     }
@@ -212,6 +240,7 @@ impl BreakSession {
         }
     }
 
+    /// Fade out early and schedule the next break after `snooze_secs`.
     pub fn snooze(&mut self) {
         if !self.can_snooze() || !self.is_active() {
             return;
@@ -262,6 +291,7 @@ impl BreakSession {
         }
     }
 
+    /// Enter Prepare when `break_is_due`. The app calls this after quiet-mode checks.
     pub fn begin_due_break(&mut self) -> Option<BreakEvent> {
         if self.break_is_due() {
             self.enter_prepare();
@@ -295,6 +325,8 @@ impl BreakSession {
         self.next_break_at = Instant::now() + duration_secs(self.config.snooze_secs);
     }
 
+    /// Advance overlay phases by `dt` seconds. Idle uses wall-clock, not `dt`.
+    /// Returns `Completed` only after a successful hold, never after a snooze.
     pub fn advance(&mut self, dt: f64) -> Option<BreakEvent> {
         match self.phase {
             BreakPhase::Idle => {
@@ -743,7 +775,10 @@ mod tests {
             s.config.dnd_start_hour = 0;
             s.config.dnd_end_hour = 23;
             s.next_break_at = Instant::now() - Duration::from_millis(1);
-            assert!(!s.break_is_due(), "should be blocked during DND at hour {hour}");
+            assert!(
+                !s.break_is_due(),
+                "should be blocked during DND at hour {hour}"
+            );
         }
     }
 
@@ -756,7 +791,10 @@ mod tests {
             s.config.dnd_start_hour = 0;
             s.config.dnd_end_hour = 23;
             s.next_break_at = Instant::now() + Duration::from_secs(5);
-            assert!(!s.warning_due(60.0), "warning should be blocked during DND at hour {hour}");
+            assert!(
+                !s.warning_due(60.0),
+                "warning should be blocked during DND at hour {hour}"
+            );
         }
     }
 }

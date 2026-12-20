@@ -7,24 +7,42 @@ use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::RemoteDesktop::{
-    WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, IsWindow, PostMessageW,
-    RegisterClassExW, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, IsWindow, MSG,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PostMessageW, RegisterClassExW,
     WM_APP, WM_DESTROY, WM_HOTKEY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
     WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 use crate::logutil;
+use crate::platform::events;
+
+pub use crate::platform::events::{SystemEvent, drain};
 
 const CLASS_NAME: &[u16] = &[
-    b'B' as u16, b'l' as u16, b'i' as u16, b'n' as u16, b'k' as u16, b'S' as u16, b'y' as u16,
-    b's' as u16, b't' as u16, b'e' as u16, b'm' as u16, b'E' as u16, b'v' as u16, b'e' as u16,
-    b'n' as u16, b't' as u16, b's' as u16, 0,
+    b'B' as u16,
+    b'l' as u16,
+    b'i' as u16,
+    b'n' as u16,
+    b'k' as u16,
+    b'S' as u16,
+    b'y' as u16,
+    b's' as u16,
+    b't' as u16,
+    b'e' as u16,
+    b'm' as u16,
+    b'E' as u16,
+    b'v' as u16,
+    b'e' as u16,
+    b'n' as u16,
+    b't' as u16,
+    b's' as u16,
+    0,
 ];
 
 const HOTKEY_BREAK: i32 = 1;
@@ -36,31 +54,12 @@ const VK_P: u32 = 0x50;
 /// wparam carries the desired enabled state (0/1).
 const WM_SET_HOTKEYS: u32 = WM_APP + 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SystemEvent {
-    Suspend,
-    Resume,
-    SessionLock,
-    SessionUnlock,
-    HotkeyBreakNow,
-    HotkeyTogglePause,
-}
-
 static CLASS_ATOM: OnceLock<u16> = OnceLock::new();
-static EVENTS: Mutex<Vec<SystemEvent>> = Mutex::new(Vec::new());
-static WAKE: Mutex<Option<Box<dyn Fn() + Send + Sync + 'static>>> = Mutex::new(None);
 static THREAD_HWND: Mutex<usize> = Mutex::new(0);
 static HOTKEYS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 fn push_event(event: SystemEvent) {
-    if let Ok(mut events) = EVENTS.lock() {
-        events.push(event);
-    }
-    if let Ok(wake) = WAKE.lock()
-        && let Some(wake) = wake.as_ref()
-    {
-        wake();
-    }
+    events::push(event);
 }
 
 fn register_hotkeys(hwnd: HWND, enabled: bool) {
@@ -204,23 +203,13 @@ fn run_thread(hotkeys_enabled: bool) {
 
 /// Spawn the listener thread. `wake` is invoked after each event (e.g. repaint).
 pub fn start(hotkeys_enabled: bool, wake: Box<dyn Fn() + Send + Sync + 'static>) {
-    if let Ok(mut slot) = WAKE.lock() {
-        *slot = Some(wake);
-    }
+    events::set_wake(wake);
     if let Err(err) = std::thread::Builder::new()
         .name("blink-system-events".into())
         .spawn(move || run_thread(hotkeys_enabled))
     {
         logutil::log(&format!("system_events: failed to spawn thread: {err}"));
     }
-}
-
-/// Take all queued events since the last drain.
-pub fn drain() -> Vec<SystemEvent> {
-    EVENTS
-        .lock()
-        .map(|mut events| std::mem::take(&mut *events))
-        .unwrap_or_default()
 }
 
 /// Register/unregister hotkeys on the listener thread (message posted to its window).

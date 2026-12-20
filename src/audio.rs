@@ -1,6 +1,16 @@
+//! Optional chime playback on break start and successful hold finish.
+//!
+//! Windows (and other non-Linux targets) play the embedded WAVs through rodio.
+//! Linux shells out to `pw-play`, `paplay`, `ffplay`, or `aplay` so the build
+//! stays free of ALSA development packages.
+
+use std::sync::mpsc;
+use std::thread;
+
 const BLINK_WAV: &[u8] = include_bytes!("../assets/blink.wav");
 const THANKS_WAV: &[u8] = include_bytes!("../assets/thanks.wav");
 
+/// Which embedded WAV to play.
 #[derive(Clone, Copy)]
 pub enum ChimeKind {
     /// Played when the break overlay appears.
@@ -16,70 +26,72 @@ fn audio_bytes(kind: ChimeKind) -> &'static [u8] {
     }
 }
 
+enum AudioCmd {
+    Play(ChimeKind),
+}
+
+/// Fire-and-forget chime player. Spawns one worker thread on first use so
+/// chimes never overlap and never block the UI thread.
+pub struct ChimePlayer {
+    tx: Option<mpsc::Sender<AudioCmd>>,
+}
+
+impl ChimePlayer {
+    /// Create a player that starts its worker on the first `play`.
+    pub fn new() -> Self {
+        Self { tx: None }
+    }
+
+    /// Queue `kind` for playback. Failures are logged and ignored.
+    pub fn play(&mut self, kind: ChimeKind) {
+        if self.ensure_worker().is_none() {
+            return;
+        }
+        let Some(tx) = self.tx.as_ref() else {
+            return;
+        };
+        let _ = tx.send(AudioCmd::Play(kind));
+    }
+
+    fn ensure_worker(&mut self) -> Option<()> {
+        if self.tx.is_some() {
+            return Some(());
+        }
+
+        let (tx, rx) = mpsc::channel::<AudioCmd>();
+        let started = thread::Builder::new()
+            .name("blink-audio".into())
+            .spawn(move || imp::audio_thread(rx))
+            .ok();
+
+        if started.is_none() {
+            crate::logutil::log("audio: failed to start audio thread");
+            return None;
+        }
+
+        self.tx = Some(tx);
+        Some(())
+    }
+}
+
+impl Default for ChimePlayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 mod imp {
     use std::io::Cursor;
     use std::sync::mpsc;
-    use std::thread;
 
     use rodio::{Decoder, OutputStream, Sink};
 
-    use super::{audio_bytes, ChimeKind};
+    use super::{AudioCmd, audio_bytes};
 
-    enum AudioCmd {
-        Play(ChimeKind),
-    }
-
-    /// Fire-and-forget chime player. Spawns one audio thread on first use.
-    pub struct ChimePlayer {
-        tx: Option<mpsc::Sender<AudioCmd>>,
-    }
-
-    impl ChimePlayer {
-        pub fn new() -> Self {
-            Self { tx: None }
-        }
-
-        pub fn play(&mut self, kind: ChimeKind) {
-            if self.ensure_worker().is_none() {
-                return;
-            }
-            let Some(tx) = self.tx.as_ref() else {
-                return;
-            };
-            let _ = tx.send(AudioCmd::Play(kind));
-        }
-
-        fn ensure_worker(&mut self) -> Option<()> {
-            if self.tx.is_some() {
-                return Some(());
-            }
-
-            let (tx, rx) = mpsc::channel::<AudioCmd>();
-            let started = thread::Builder::new()
-                .name("blink-audio".into())
-                .spawn(move || audio_thread(rx))
-                .ok();
-
-            if started.is_none() {
-                eprintln!("blink: failed to start audio thread");
-                return None;
-            }
-
-            self.tx = Some(tx);
-            Some(())
-        }
-    }
-
-    impl Default for ChimePlayer {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    fn audio_thread(rx: mpsc::Receiver<AudioCmd>) {
+    pub fn audio_thread(rx: mpsc::Receiver<AudioCmd>) {
         let Ok((_stream, handle)) = OutputStream::try_default() else {
-            eprintln!("blink: no audio output device");
+            crate::logutil::log("audio: no audio output device");
             // Drain so senders do not block forever if the channel fills.
             while rx.recv().is_ok() {}
             return;
@@ -88,11 +100,11 @@ mod imp {
         while let Ok(AudioCmd::Play(kind)) = rx.recv() {
             let cursor = Cursor::new(audio_bytes(kind));
             let Ok(source) = Decoder::new(cursor) else {
-                eprintln!("blink: failed to decode wav");
+                crate::logutil::log("audio: failed to decode wav");
                 continue;
             };
             let Ok(sink) = Sink::try_new(&handle) else {
-                eprintln!("blink: failed to open audio sink");
+                crate::logutil::log("audio: failed to open audio sink");
                 continue;
             };
             sink.append(source);
@@ -103,66 +115,15 @@ mod imp {
 
 /// Linux: play the embedded WAV through whatever sound server CLI is installed
 /// (PipeWire's pw-play, PulseAudio's paplay, ALSA's aplay, or ffplay).
-/// This keeps the Linux build free of ALSA dev packages while still chiming on
-/// typical desktops. Falls back to silence (with a log line) when no player exists.
+/// Falls back to silence (with a log line) when no player exists.
 #[cfg(target_os = "linux")]
 mod imp {
     use std::io::Write;
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
-    use std::thread;
 
-    use super::{audio_bytes, ChimeKind};
-
-    enum AudioCmd {
-        Play(ChimeKind),
-    }
-
-    /// Fire-and-forget chime player. Spawns one worker thread on first use so
-    /// chimes never overlap and never block the UI thread.
-    pub struct ChimePlayer {
-        tx: Option<mpsc::Sender<AudioCmd>>,
-    }
-
-    impl ChimePlayer {
-        pub fn new() -> Self {
-            Self { tx: None }
-        }
-
-        pub fn play(&mut self, kind: ChimeKind) {
-            if self.ensure_worker().is_none() {
-                return;
-            }
-            let Some(tx) = self.tx.as_ref() else {
-                return;
-            };
-            let _ = tx.send(AudioCmd::Play(kind));
-        }
-
-        fn ensure_worker(&mut self) -> Option<()> {
-            if self.tx.is_some() {
-                return Some(());
-            }
-            let (tx, rx) = mpsc::channel::<AudioCmd>();
-            let started = thread::Builder::new()
-                .name("blink-audio".into())
-                .spawn(move || audio_thread(rx))
-                .ok();
-            if started.is_none() {
-                eprintln!("blink: failed to start audio thread");
-                return None;
-            }
-            self.tx = Some(tx);
-            Some(())
-        }
-    }
-
-    impl Default for ChimePlayer {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
+    use super::{AudioCmd, ChimeKind, audio_bytes};
 
     /// Candidate players: binary plus its fixed args.
     const PLAYERS: [&[&str]; 4] = [
@@ -196,10 +157,7 @@ mod imp {
     }
 
     fn wav_path(kind: ChimeKind) -> Option<PathBuf> {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(std::env::temp_dir);
+        let dir = crate::paths::xdg_runtime_dir().unwrap_or_else(std::env::temp_dir);
         let name = match kind {
             ChimeKind::Blink => "blink-chime.wav",
             ChimeKind::Thanks => "blink-thanks.wav",
@@ -210,9 +168,11 @@ mod imp {
         Some(path)
     }
 
-    fn audio_thread(rx: mpsc::Receiver<AudioCmd>) {
+    pub fn audio_thread(rx: mpsc::Receiver<AudioCmd>) {
         let Some(player) = player_command() else {
-            eprintln!("blink: no audio player found (tried pw-play, paplay, ffplay, aplay)");
+            crate::logutil::log(
+                "audio: no audio player found (tried pw-play, paplay, ffplay, aplay)",
+            );
             while rx.recv().is_ok() {}
             return;
         };
@@ -231,5 +191,3 @@ mod imp {
         }
     }
 }
-
-pub use imp::ChimePlayer;

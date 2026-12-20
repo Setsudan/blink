@@ -11,33 +11,23 @@
 //!   Wayland session hotkeys are skipped with a log line.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto;
 use x11rb::protocol::xproto::{
     ConnectionExt as _, EventMask, GrabMode, KeyButMask, KeyPressEvent, ModMask, Window,
 };
-use x11rb::protocol::xproto;
 
 use crate::logutil;
-use crate::platform::linux::{backend, Backend};
+use crate::platform::events;
+use crate::platform::linux::{Backend, backend};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SystemEvent {
-    Suspend,
-    Resume,
-    SessionLock,
-    SessionUnlock,
-    HotkeyBreakNow,
-    HotkeyTogglePause,
-}
+pub use crate::platform::events::{SystemEvent, drain};
 
 const KEYSYM_B: u32 = 0x62;
 const KEYSYM_P: u32 = 0x70;
 
-static EVENTS: Mutex<Vec<SystemEvent>> = Mutex::new(Vec::new());
-static WAKE: Mutex<Option<Box<dyn Fn() + Send + Sync + 'static>>> = Mutex::new(None);
 static HOTKEYS_ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Idle state reported by logind: 0 = unknown, 1 = active, 2 = idle.
@@ -46,19 +36,14 @@ static IDLE_STATE: AtomicU8 = AtomicU8::new(0);
 static IDLE_SINCE_US: AtomicU64 = AtomicU64::new(0);
 
 fn push_event(event: SystemEvent) {
-    if let Ok(mut events) = EVENTS.lock() {
-        events.push(event);
-    }
-    if let Ok(wake) = WAKE.lock()
-        && let Some(wake) = wake.as_ref()
-    {
-        wake();
-    }
+    events::push(event);
 }
 
 /// Object path of our own logind session, resolved through logind itself
 /// (the id-to-path escaping is an implementation detail, so ask, don't guess).
-fn resolve_session_path(conn: &zbus::blocking::Connection) -> Option<zbus::zvariant::OwnedObjectPath> {
+fn resolve_session_path(
+    conn: &zbus::blocking::Connection,
+) -> Option<zbus::zvariant::OwnedObjectPath> {
     use zbus::blocking::Proxy;
     use zbus::zvariant::OwnedObjectPath;
 
@@ -71,15 +56,18 @@ fn resolve_session_path(conn: &zbus::blocking::Connection) -> Option<zbus::zvari
     .ok()?;
 
     // Most accurate: the session our own PID belongs to.
-    if let Ok(path) = manager.call::<_, _, OwnedObjectPath>("GetSessionByPID", &(std::process::id()))
+    if let Ok(path) =
+        manager.call::<_, _, OwnedObjectPath>("GetSessionByPID", &(std::process::id()))
     {
         return Some(path);
     }
 
     // Fallback: match XDG_SESSION_ID against ListSessions.
     if let Ok(xdg_id) = std::env::var("XDG_SESSION_ID")
-        && let Ok(sessions) = manager.call::<_, _, Vec<(String, u32, String, String, OwnedObjectPath)>>("ListSessions", &())
-        && let Some((_, _, _, _, path)) = sessions.into_iter().find(|(id, _, _, _, _)| *id == xdg_id)
+        && let Ok(sessions) = manager
+            .call::<_, _, Vec<(String, u32, String, String, OwnedObjectPath)>>("ListSessions", &())
+        && let Some((_, _, _, _, path)) =
+            sessions.into_iter().find(|(id, _, _, _, _)| *id == xdg_id)
     {
         return Some(path);
     }
@@ -89,9 +77,7 @@ fn resolve_session_path(conn: &zbus::blocking::Connection) -> Option<zbus::zvari
 
 /// Spawn the listener threads. `wake` is invoked after each event (repaint).
 pub fn start(hotkeys_enabled: bool, wake: Box<dyn Fn() + Send + Sync + 'static>) {
-    if let Ok(mut slot) = WAKE.lock() {
-        *slot = Some(wake);
-    }
+    events::set_wake(wake);
     HOTKEYS_ENABLED.store(hotkeys_enabled, Ordering::SeqCst);
 
     spawn_thread("blink-logind", logind_signal_thread);
@@ -103,14 +89,6 @@ fn spawn_thread(name: &'static str, f: fn()) {
     if let Err(err) = std::thread::Builder::new().name(name.into()).spawn(f) {
         logutil::log(&format!("system_events: failed to spawn {name}: {err}"));
     }
-}
-
-/// Take all queued events since the last drain.
-pub fn drain() -> Vec<SystemEvent> {
-    EVENTS
-        .lock()
-        .map(|mut events| std::mem::take(&mut *events))
-        .unwrap_or_default()
 }
 
 /// Enable/disable global hotkeys (picked up by the hotkey thread).
@@ -141,9 +119,9 @@ pub(crate) fn idle_seconds_from_logind() -> Option<f64> {
 // ---- systemd-logind signals -------------------------------------------------
 
 fn logind_signal_thread() {
+    use zbus::MatchRule;
     use zbus::blocking::{Connection, MessageIterator};
     use zbus::message::Type;
-    use zbus::MatchRule;
 
     let conn = match Connection::system() {
         Ok(conn) => conn,
@@ -353,7 +331,12 @@ fn x11_hotkey_thread() {
     }
 }
 
-fn grab_all(conn: &x11rb::rust_connection::RustConnection, root: Window, kc_b: u8, kc_p: u8) -> bool {
+fn grab_all(
+    conn: &x11rb::rust_connection::RustConnection,
+    root: Window,
+    kc_b: u8,
+    kc_p: u8,
+) -> bool {
     let mut ok = true;
     for combo in 0..8u16 {
         let mut mods = hotkey_mods();

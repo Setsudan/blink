@@ -7,8 +7,8 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -29,13 +29,7 @@ pub fn is_enabled() -> bool {
         let subkey = wide(RUN_SUBKEY);
         let name = wide(VALUE_NAME);
         let mut hkey: HKEY = ptr::null_mut();
-        let status = RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            0,
-            KEY_READ,
-            &mut hkey,
-        );
+        let status = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey);
         if status != ERROR_SUCCESS {
             return false;
         }
@@ -78,14 +72,8 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
             };
             let value = wide(&cmd);
             let bytes = (value.len() * 2) as u32;
-            let status = RegSetValueExW(
-                hkey,
-                name.as_ptr(),
-                0,
-                REG_SZ,
-                value.as_ptr().cast(),
-                bytes,
-            );
+            let status =
+                RegSetValueExW(hkey, name.as_ptr(), 0, REG_SZ, value.as_ptr().cast(), bytes);
             if status == ERROR_SUCCESS {
                 Ok(())
             } else {
@@ -105,12 +93,12 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     }
 }
 
-/// Ensure the Run key matches `desired`. Logs failures to stderr.
+/// Ensure the Run key matches `desired`. Logs failures to the app log.
 pub fn sync(desired: bool) {
     if is_enabled() == desired {
         return;
     }
     if let Err(err) = set_enabled(desired) {
-        eprintln!("blink: failed to sync autostart: {err}");
+        crate::logutil::log(&format!("autostart: failed to sync: {err}"));
     }
 }

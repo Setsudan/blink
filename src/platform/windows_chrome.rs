@@ -1,17 +1,20 @@
+//! Windows window chrome, monitors, idle time, quiet-mode fullscreen checks,
+//! secondary dim overlays, and the pre-break toast.
+
 use std::sync::{Mutex, OnceLock};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMSBT_NONE,
+    DWMSBT_NONE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    EnumDisplayMonitors, FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect,
-    MonitorFromPoint, MonitorFromRect, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
-    BLACK_BRUSH, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HDC,
-    HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+    BLACK_BRUSH, BeginPaint, CLEARTYPE_QUALITY, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+    DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, EnumDisplayMonitors,
+    FillRect, GetMonitorInfoW, GetStockObject, HDC, HMONITOR, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromRect, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
@@ -19,14 +22,16 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW, GetClientRect, GetCursorPos,
-    GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible, RegisterClassExW,
-    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY,
+    GetForegroundWindow, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible, LWA_ALPHA,
+    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WM_DESTROY,
     WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::config::{BREAK_FILL, INK_RGB};
+use crate::config::{BREAK_FILL, FULLSCREEN_COVER_SLACK, INK_RGB, TOAST_H, TOAST_MARGIN, TOAST_W};
+use crate::logutil;
+use crate::platform::MonitorBounds;
 
 fn rgb(rgb: [u8; 3]) -> COLORREF {
     let [r, g, b] = rgb;
@@ -50,15 +55,12 @@ const CLASS_NAME: &[u16] = &[
 
 static CLASS_ATOM: OnceLock<u16> = OnceLock::new();
 
-#[derive(Clone, Copy, Debug)]
-pub struct MonitorBounds {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
+trait MonitorRect {
+    fn as_rect(&self) -> RECT;
+    fn same_monitor(self, other: Self) -> bool;
 }
 
-impl MonitorBounds {
+impl MonitorRect for MonitorBounds {
     fn as_rect(&self) -> RECT {
         RECT {
             left: self.x.round() as i32,
@@ -68,16 +70,8 @@ impl MonitorBounds {
         }
     }
 
-    pub fn approx_eq(self, other: Self) -> bool {
-        const SLACK: f32 = 2.0;
-        (self.x - other.x).abs() < SLACK
-            && (self.y - other.y).abs() < SLACK
-            && (self.width - other.width).abs() < SLACK
-            && (self.height - other.height).abs() < SLACK
-    }
-
     /// Same display via Win32 HMONITOR identity (more reliable than float bounds).
-    pub fn same_monitor(self, other: Self) -> bool {
+    fn same_monitor(self, other: Self) -> bool {
         unsafe {
             let a = self.as_rect();
             let b = other.as_rect();
@@ -88,6 +82,7 @@ impl MonitorBounds {
     }
 }
 
+/// Drop DWM rounding, border, and backdrop so the overlay stays flat.
 pub fn suppress_window_chrome(cc: &eframe::CreationContext<'_>) {
     let Some(hwnd) = hwnd_from_creation(cc) else {
         return;
@@ -119,19 +114,14 @@ pub fn suppress_window_chrome(cc: &eframe::CreationContext<'_>) {
     }
 }
 
+/// Move and resize the main window. `x/y/w/h` are logical pixels.
 pub fn force_window_bounds(frame: &eframe::Frame, x: f32, y: f32, w: f32, h: f32) {
     let Some(hwnd) = hwnd_from_frame(frame) else {
         return;
     };
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32;
     let scale = dpi / 96.0;
-    force_window_bounds_physical(
-        frame,
-        x * scale,
-        y * scale,
-        w * scale,
-        h * scale,
-    );
+    force_window_bounds_physical(frame, x * scale, y * scale, w * scale, h * scale);
 }
 
 /// `SetWindowPos` with virtual-screen physical pixels (no DPI rescale).
@@ -152,6 +142,7 @@ pub fn force_window_bounds_physical(frame: &eframe::Frame, x: f32, y: f32, w: f3
     }
 }
 
+/// Physical bounds of the monitor under the cursor.
 pub fn cursor_monitor_bounds() -> Option<MonitorBounds> {
     let mut point = POINT { x: 0, y: 0 };
     unsafe {
@@ -166,6 +157,7 @@ pub fn cursor_monitor_bounds() -> Option<MonitorBounds> {
     }
 }
 
+/// Physical bounds of every attached monitor.
 pub fn enumerate_monitors() -> Vec<MonitorBounds> {
     let mut monitors = Vec::new();
     unsafe {
@@ -230,11 +222,11 @@ pub fn other_fullscreen_window_on_monitor(
 
         let mon_rect = monitor.as_rect();
         // Allow a few pixels of slop for borders / exclusive mode quirks.
-        const SLACK: i32 = 8;
-        let covers = rect.left <= mon_rect.left + SLACK
-            && rect.top <= mon_rect.top + SLACK
-            && rect.right >= mon_rect.right - SLACK
-            && rect.bottom >= mon_rect.bottom - SLACK;
+        let slack = FULLSCREEN_COVER_SLACK;
+        let covers = rect.left <= mon_rect.left + slack
+            && rect.top <= mon_rect.top + slack
+            && rect.right >= mon_rect.right - slack
+            && rect.bottom >= mon_rect.bottom - slack;
         if !covers {
             return false;
         }
@@ -258,6 +250,7 @@ struct DimWindow {
 }
 
 impl SecondaryDimOverlays {
+    /// Empty overlay set. Windows are created on `show`.
     pub fn new() -> Self {
         Self {
             windows: Vec::new(),
@@ -265,10 +258,12 @@ impl SecondaryDimOverlays {
         }
     }
 
+    /// True after `show` for the current break.
     pub fn is_armed(&self) -> bool {
         self.armed
     }
 
+    /// Create dim windows on every monitor except `exclude`.
     pub fn show(&mut self, exclude: MonitorBounds, alpha: f32) {
         self.clear();
         ensure_window_class();
@@ -285,17 +280,14 @@ impl SecondaryDimOverlays {
         self.armed = true;
     }
 
+    /// Update dim opacity to match the break overlay fade.
     pub fn set_alpha(&self, alpha: f32) {
         let alpha_byte = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
         for window in &self.windows {
             let rect = window.bounds.as_rect();
             unsafe {
-                let _ = SetLayeredWindowAttributes(
-                    window.hwnd,
-                    0 as COLORREF,
-                    alpha_byte,
-                    LWA_ALPHA,
-                );
+                let _ =
+                    SetLayeredWindowAttributes(window.hwnd, 0 as COLORREF, alpha_byte, LWA_ALPHA);
                 // Re-assert topmost + bounds each frame so secondary dims stay above apps.
                 let _ = SetWindowPos(
                     window.hwnd,
@@ -310,6 +302,7 @@ impl SecondaryDimOverlays {
         }
     }
 
+    /// Destroy dim windows and disarm.
     pub fn clear(&mut self) {
         for window in self.windows.drain(..) {
             unsafe {
@@ -352,7 +345,7 @@ fn ensure_window_class() {
         };
         let atom = RegisterClassExW(&class);
         if atom == 0 {
-            eprintln!("blink: failed to register secondary dim window class");
+            logutil::log("windows_chrome: failed to register secondary dim window class");
         }
         atom
     });
@@ -480,7 +473,8 @@ unsafe fn is_shell_chrome(hwnd: HWND) -> bool {
     )
 }
 
-pub fn hwnd_isize_from_frame(frame: &eframe::Frame) -> Option<isize> {
+/// Win32 HWND of the eframe window, used to exclude Blink from fullscreen checks.
+pub fn native_window_id_from_frame(frame: &eframe::Frame) -> Option<isize> {
     hwnd_from_frame(frame).map(|h| h as isize)
 }
 
@@ -538,16 +532,29 @@ unsafe fn monitor_bounds(monitor: HMONITOR) -> Option<MonitorBounds> {
 // ---- Pre-break warning toast ---------------------------------------------
 
 const TOAST_CLASS: &[u16] = &[
-    b'B' as u16, b'l' as u16, b'i' as u16, b'n' as u16, b'k' as u16, b'T' as u16, b'o' as u16,
-    b'a' as u16, b's' as u16, b't' as u16, 0,
+    b'B' as u16,
+    b'l' as u16,
+    b'i' as u16,
+    b'n' as u16,
+    b'k' as u16,
+    b'T' as u16,
+    b'o' as u16,
+    b'a' as u16,
+    b's' as u16,
+    b't' as u16,
+    0,
 ];
 const TOAST_ALPHA: u8 = 235;
-const TOAST_W: i32 = 280;
-const TOAST_H: i32 = 60;
-const TOAST_MARGIN: i32 = 24;
 const FONT_SEGOE_UI: &[u16] = &[
-    b'S' as u16, b'e' as u16, b'g' as u16, b'o' as u16, b'e' as u16, b' ' as u16, b'U' as u16,
-    b'I' as u16, 0,
+    b'S' as u16,
+    b'e' as u16,
+    b'g' as u16,
+    b'o' as u16,
+    b'e' as u16,
+    b' ' as u16,
+    b'U' as u16,
+    b'I' as u16,
+    0,
 ];
 
 static TOAST_CLASS_ATOM: OnceLock<u16> = OnceLock::new();
@@ -560,10 +567,12 @@ pub struct PreBreakToast {
 }
 
 impl PreBreakToast {
+    /// Hidden toast. The HWND is created on first `show`.
     pub fn new() -> Self {
         Self { hwnd: None }
     }
 
+    /// Show or refresh the toast with `text`.
     pub fn show(&mut self, text: &str) {
         set_toast_text(text);
         if self.hwnd.is_none() {
@@ -587,6 +596,7 @@ impl PreBreakToast {
         }
     }
 
+    /// Update toast text without recreating the window.
     pub fn set_text(&mut self, text: &str) {
         if !set_toast_text(text) {
             return;
@@ -598,6 +608,7 @@ impl PreBreakToast {
         }
     }
 
+    /// Hide and destroy the toast window.
     pub fn hide(&mut self) {
         if let Some(hwnd) = self.hwnd.take() {
             unsafe {

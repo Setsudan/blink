@@ -19,8 +19,8 @@
 
 mod autostart;
 mod chrome;
-mod single_instance;
 pub mod settings_dialog;
+mod single_instance;
 pub mod system_events;
 
 use std::sync::{Mutex, OnceLock};
@@ -32,9 +32,9 @@ use crate::logutil;
 
 pub use autostart::sync as autostart_sync;
 pub use chrome::{
-    cursor_monitor_bounds, force_window_bounds, force_window_bounds_physical,
-    hwnd_isize_from_frame, other_fullscreen_window_on_monitor, seconds_since_last_input,
-    suppress_window_chrome, PreBreakToast, SecondaryDimOverlays,
+    PreBreakToast, SecondaryDimOverlays, cursor_monitor_bounds, force_window_bounds,
+    force_window_bounds_physical, native_window_id_from_frame, other_fullscreen_window_on_monitor,
+    seconds_since_last_input, suppress_window_chrome,
 };
 pub use single_instance::acquire as single_instance_acquire;
 
@@ -47,32 +47,13 @@ pub enum Backend {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct MonitorBounds {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-impl MonitorBounds {
-    pub fn approx_eq(self, other: Self) -> bool {
-        const SLACK: f32 = 2.0;
-        (self.x - other.x).abs() < SLACK
-            && (self.y - other.y).abs() < SLACK
-            && (self.width - other.width).abs() < SLACK
-            && (self.height - other.height).abs() < SLACK
-    }
-}
-
 static BACKEND: OnceLock<Backend> = OnceLock::new();
 /// pixels_per_point of the main window (logical -> physical scale on X11).
 static SCALE: OnceLock<f32> = OnceLock::new();
 /// X11 window id (XID) of the main eframe window, when on X11.
 static MAIN_X11_WINDOW: OnceLock<u32> = OnceLock::new();
 /// Shared X11 connection for all chrome helpers (X11 backend only).
-pub(crate) static XCONN: OnceLock<Mutex<x11rb::rust_connection::RustConnection>> =
-    OnceLock::new();
+pub(crate) static XCONN: OnceLock<Mutex<x11rb::rust_connection::RustConnection>> = OnceLock::new();
 /// Default screen number of the shared X11 connection.
 static XSCREEN: OnceLock<usize> = OnceLock::new();
 /// egui context of the main window (used to spawn the settings viewport).
@@ -106,27 +87,28 @@ pub(crate) fn init(cc: &eframe::CreationContext<'_>) {
         }
     }
 
-    let backend = if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    let backend = fallback_backend();
+    let _ = BACKEND.set(backend);
+    logutil::log(&format!("platform/linux: backend {backend:?}"));
+}
+
+/// Session type when the eframe window is not an X11 handle.
+/// Native Wayland (`WAYLAND_DISPLAY` set) or a missing `DISPLAY` is Wayland;
+/// otherwise the backend is unknown. X11 is only selected after a successful
+/// X11 window handle and connection in `init`.
+fn fallback_backend() -> Backend {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
         || std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty())
     {
         Backend::Wayland
     } else {
         Backend::Unknown
-    };
-    let _ = BACKEND.set(backend);
-    logutil::log(&format!("platform/linux: backend {backend:?}"));
+    }
 }
 
-pub fn backend() -> Backend {
-    *BACKEND.get_or_init(|| {
-        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
-            Backend::Wayland
-        } else if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
-            Backend::X11
-        } else {
-            Backend::Unknown
-        }
-    })
+/// Cached windowing backend. Before `init`, falls back to the same env rule as `init`.
+pub(crate) fn backend() -> Backend {
+    *BACKEND.get_or_init(fallback_backend)
 }
 
 /// True when we can move/resize our own window natively (X11).
@@ -155,7 +137,9 @@ pub(crate) fn x11_window_from_frame(frame: &eframe::Frame) -> Option<u32> {
 }
 
 /// Borrow the shared X11 connection, if the X11 backend is active.
-pub(crate) fn with_xconn<R>(f: impl FnOnce(&x11rb::rust_connection::RustConnection) -> R) -> Option<R> {
+pub(crate) fn with_xconn<R>(
+    f: impl FnOnce(&x11rb::rust_connection::RustConnection) -> R,
+) -> Option<R> {
     let conn = XCONN.get()?;
     let guard = conn.lock().ok()?;
     Some(f(&guard))

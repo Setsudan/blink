@@ -1,18 +1,24 @@
+//! Fullscreen break overlay: eye, countdown, and optional snooze button.
+
 use eframe::egui;
 
 use crate::config::{
-    BREAK_ICON_SIZE, EYE_OFFSET_Y, LABEL_FONT_SIZE, LABEL_OFFSET_Y,
-    SNOOZE_BTN_OFFSET_Y, SNOOZE_BTN_RADIUS, SNOOZE_BTN_SIZE, SNOOZE_FONT_SIZE, SNOOZE_RED,
-    SNOOZE_RED_HOVER, SNOOZE_VISIBLE_ALPHA,
+    BREAK_ICON_SIZE, EYE_OFFSET_Y, LABEL_FONT_SIZE, LABEL_OFFSET_Y, SNOOZE_BTN_OFFSET_Y,
+    SNOOZE_BTN_RADIUS, SNOOZE_BTN_SIZE, SNOOZE_FONT_SIZE, SNOOZE_RED, SNOOZE_RED_HOVER,
+    SNOOZE_VISIBLE_ALPHA,
 };
 use crate::domain::{BreakPhase, BreakSession};
 use crate::ui::paint::paint_eye;
 
+/// Actions emitted by the overlay for the app loop to apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiAction {
+    /// User clicked the snooze button.
     Snooze,
 }
 
+/// Paint the break overlay from an immutable session view.
+/// Returns `Some(UiAction::Snooze)` when the snooze button is clicked.
 pub fn paint_break_overlay(
     ui: &mut egui::Ui,
     session: &BreakSession,

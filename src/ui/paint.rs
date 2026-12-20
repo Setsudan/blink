@@ -1,5 +1,8 @@
+//! Shared eye-texture draw helper.
+
 use eframe::egui;
 
+/// Draw `texture` into `rect` with `tint`.
 pub fn paint_eye(
     painter: &egui::Painter,
     texture: &egui::TextureHandle,

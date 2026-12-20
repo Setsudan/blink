@@ -7,11 +7,7 @@ use std::path::PathBuf;
 use crate::logutil;
 
 fn autostart_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| !p.as_os_str().is_empty())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(base.join("autostart"))
+    Some(crate::paths::xdg_config_home()?.join("autostart"))
 }
 
 fn entry_path() -> Option<PathBuf> {
@@ -20,7 +16,10 @@ fn entry_path() -> Option<PathBuf> {
 
 fn desktop_entry() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
-    let exec = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let exec = exe
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
     Some(format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -62,7 +61,7 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     }
 }
 
-/// Ensure the autostart entry matches `desired`. Logs failures to stderr.
+/// Ensure the autostart entry matches `desired`. Logs failures to the app log.
 pub fn sync(desired: bool) {
     if is_enabled() == desired {
         return;

@@ -46,7 +46,7 @@ Debug build:
 cargo run
 ```
 
-Tests (domain break session):
+Tests:
 
 ```bash
 cargo test
@@ -142,16 +142,20 @@ Blink appends diagnostics to `%APPDATA%\Blink\blink.log` on Windows or `~/.local
 ```
 src/
   main.rs                 # eframe bootstrap
-  app.rs                  # App orchestration (logic / ui wiring)
+  app.rs                  # BlinkApp orchestration (logic / ui wiring)
   tray.rs                 # system tray + menu actions
   audio.rs                # chimes: rodio on Windows, pw-play/paplay/ffplay/aplay CLI on Linux
   config.rs               # layout/paint defaults + timing defaults
-  user_config.rs          # AppData JSON load/create
+  user_config.rs          # AppData / XDG JSON load/create
+  paths.rs                # config, log, and XDG directory helpers
+  logutil.rs              # file log, panic hook, fatal exit
   easing.rs               # shared smoothstep
   domain/
     break_session.rs      # pure break FSM (wall-clock idle; no egui)
   platform/
     mod.rs                # per-OS wiring (Windows / Linux / stubs)
+    monitor.rs            # shared MonitorBounds
+    events.rs             # shared SystemEvent queue
     windows_chrome.rs     # DWM + monitors + quiet fullscreen + AFK + dim overlays + toast (Windows)
     autostart.rs          # HKCU Run launch-on-startup (Windows)
     settings_dialog.rs    # Win32 settings window, separate HWND (Windows)
@@ -173,16 +177,19 @@ src/
 assets/
   eye.svg
   eye-closed.svg
-  soft.mp3
+  blink.wav
+  thanks.wav
+  blink.ico
 ```
 
 ### Architecture
 
 - **domain**  pure Rust break policy and phase machine; unit-tested without egui
-- **config** / **user_config**  compile-time defaults and persisted timings
-- **platform**  OS-specific window chrome, monitors, quiet mode, AFK, secondary dim overlays, autostart (Windows: Win32; Linux: x11rb + logind D-Bus, with Wayland fallbacks)
+- **config** / **user_config** / **paths**  compile-time defaults, persisted timings, and directory resolution
+- **platform**  OS-specific window chrome, monitors, quiet mode, AFK, secondary dim overlays, autostart, and settings dialogs (Windows: Win32; Linux: x11rb + logind D-Bus, with Wayland fallbacks)
 - **viewport**  maps session state to viewport size / position / passthrough
-- **ui**  paints from an immutable session view; emits `UiAction` (e.g. snooze); settings form
+- **ui**  paints from an immutable session view; emits `UiAction` (e.g. snooze)
 - **audio**  optional chime on break start / successful hold finish
 - **tray**  tray icon, tooltip, and menu actions
 - **app**  advances time, session, and layout, then applies UI / tray / settings actions
+- **logutil**  rotating diagnostics log and crash hooks

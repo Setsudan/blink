@@ -1,3 +1,8 @@
+//! Blink entry point: single-instance guard, idle viewport, and eframe bootstrap.
+//!
+//! Between breaks the window is a tiny off-screen transparent rectangle so the
+//! timer keeps running without a visible bar.
+
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
@@ -7,6 +12,7 @@ mod config;
 mod domain;
 mod easing;
 mod logutil;
+mod paths;
 mod platform;
 mod tray;
 mod ui;
@@ -15,8 +21,8 @@ mod viewport;
 
 use eframe::egui;
 
-use crate::app::EyeSaverApp;
-use crate::config::IDLE_WINDOW_SIZE;
+use crate::app::BlinkApp;
+use crate::config::{IDLE_WINDOW_POS, IDLE_WINDOW_SIZE};
 use crate::platform::{single_instance_acquire, suppress_window_chrome};
 
 fn main() -> eframe::Result {
@@ -36,7 +42,7 @@ fn main() -> eframe::Result {
             .with_inner_size(IDLE_WINDOW_SIZE)
             .with_min_inner_size(IDLE_WINDOW_SIZE)
             .with_max_inner_size(IDLE_WINDOW_SIZE)
-            .with_position([-32.0, -32.0]),
+            .with_position(IDLE_WINDOW_POS),
         ..Default::default()
     };
 
@@ -44,9 +50,9 @@ fn main() -> eframe::Result {
         "Blink",
         options,
         Box::new(|cc| {
-            logutil::log("main: creating EyeSaverApp");
+            logutil::log("main: creating BlinkApp");
             suppress_window_chrome(cc);
-            Ok(Box::new(EyeSaverApp::new(&cc.egui_ctx)))
+            Ok(Box::new(BlinkApp::new(&cc.egui_ctx)))
         }),
     )
 }

@@ -10,13 +10,13 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::BST_CHECKED;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, PostMessageW,
-    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
-    BS_PUSHBUTTON, CREATESTRUCTW, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, HMENU,
-    MSG, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CREATESTRUCTW,
+    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    ES_AUTOHSCROLL, ES_NUMBER, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowTextW, HMENU, IsWindow, MSG, PostMessageW, RegisterClassExW, SW_SHOW, SWP_NOMOVE,
+    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WNDCLASSEXW, WS_CAPTION,
+    WS_CHILD, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::logutil;
@@ -67,10 +67,22 @@ const ID_CANCEL: isize = 1101;
 const SS_LEFT: u32 = 0;
 const CTRL_EDIT: &[u16] = &[b'E' as u16, b'D' as u16, b'I' as u16, b'T' as u16, 0];
 const CTRL_STATIC: &[u16] = &[
-    b'S' as u16, b'T' as u16, b'A' as u16, b'T' as u16, b'I' as u16, b'C' as u16, 0,
+    b'S' as u16,
+    b'T' as u16,
+    b'A' as u16,
+    b'T' as u16,
+    b'I' as u16,
+    b'C' as u16,
+    0,
 ];
 const CTRL_BUTTON: &[u16] = &[
-    b'B' as u16, b'U' as u16, b'T' as u16, b'T' as u16, b'O' as u16, b'N' as u16, 0,
+    b'B' as u16,
+    b'U' as u16,
+    b'T' as u16,
+    b'T' as u16,
+    b'O' as u16,
+    b'N' as u16,
+    0,
 ];
 
 static CLASS_ATOM: OnceLock<u16> = OnceLock::new();
@@ -86,9 +98,12 @@ fn bits_to_hwnd(bits: usize) -> HWND {
     bits as HWND
 }
 
+/// Result of a settings dialog session.
 #[derive(Debug)]
 pub enum SettingsDialogResult {
+    /// User saved a sanitized config.
     Save(UserConfig),
+    /// User cancelled or the window was closed.
     Cancelled,
 }
 
@@ -236,15 +251,30 @@ fn build_controls(parent: HWND, cfg: &UserConfig) -> DialogState {
     label(48, "Break length (sec)");
     let break_secs = edit(48, ID_BREAK, &format!("{:.0}", cfg.break_secs), true);
     label(80, "Snooze length (min)");
-    let snooze = edit(80, ID_SNOOZE, &format!("{:.0}", cfg.snooze_secs / 60.0), true);
+    let snooze = edit(
+        80,
+        ID_SNOOZE,
+        &format!("{:.0}", cfg.snooze_secs / 60.0),
+        true,
+    );
     label(112, "Max snoozes");
     let max_snoozes = edit(112, ID_MAX_SNOOZES, &format!("{}", cfg.max_snoozes), true);
     label(144, "AFK reset (min)");
-    let afk = edit(144, ID_AFK, &format!("{:.0}", cfg.afk_reset_secs / 60.0), true);
+    let afk = edit(
+        144,
+        ID_AFK,
+        &format!("{:.0}", cfg.afk_reset_secs / 60.0),
+        true,
+    );
     label(176, "Fade in (sec)");
     let fade_in = edit(176, ID_FADE_IN, &format!("{:.2}", cfg.fade_in_secs), false);
     label(208, "Fade out (sec)");
-    let fade_out = edit(208, ID_FADE_OUT, &format!("{:.2}", cfg.fade_out_secs), false);
+    let fade_out = edit(
+        208,
+        ID_FADE_OUT,
+        &format!("{:.2}", cfg.fade_out_secs),
+        false,
+    );
 
     let warn = create_child(
         parent,
@@ -258,7 +288,12 @@ fn build_controls(parent: HWND, cfg: &UserConfig) -> DialogState {
         ID_WARN,
     );
     label(272, "Warning lead (s)");
-    let warn_lead = edit(272, ID_WARN_LEAD, &format!("{:.0}", cfg.warn_before_secs), true);
+    let warn_lead = edit(
+        272,
+        ID_WARN_LEAD,
+        &format!("{:.0}", cfg.warn_before_secs),
+        true,
+    );
     let sound = create_child(
         parent,
         CTRL_BUTTON,
@@ -307,9 +342,24 @@ fn build_controls(parent: HWND, cfg: &UserConfig) -> DialogState {
     }
 
     label(464, "Overlay text RGB");
-    let ink_r = edit(464, ID_INK_R, &format!("{}", cfg.overlay_ink_color[0]), true);
-    let ink_g = edit(464, ID_INK_G, &format!("{}", cfg.overlay_ink_color[1]), true);
-    let ink_b = edit(464, ID_INK_B, &format!("{}", cfg.overlay_ink_color[2]), true);
+    let ink_r = edit(
+        464,
+        ID_INK_R,
+        &format!("{}", cfg.overlay_ink_color[0]),
+        true,
+    );
+    let ink_g = edit(
+        464,
+        ID_INK_G,
+        &format!("{}", cfg.overlay_ink_color[1]),
+        true,
+    );
+    let ink_b = edit(
+        464,
+        ID_INK_B,
+        &format!("{}", cfg.overlay_ink_color[2]),
+        true,
+    );
     unsafe {
         SetWindowPos(ink_g, std::ptr::null_mut(), 290, 462, 50, 24, SWP_NOZORDER);
         SetWindowPos(ink_b, std::ptr::null_mut(), 345, 462, 50, 24, SWP_NOZORDER);
@@ -330,7 +380,15 @@ fn build_controls(parent: HWND, cfg: &UserConfig) -> DialogState {
     let dnd_start = edit(528, ID_DND_START, &format!("{}", cfg.dnd_start_hour), true);
     let dnd_end = edit(528, ID_DND_END, &format!("{}", cfg.dnd_end_hour), true);
     unsafe {
-        SetWindowPos(dnd_end, std::ptr::null_mut(), 290, 526, 80, 24, SWP_NOZORDER);
+        SetWindowPos(
+            dnd_end,
+            std::ptr::null_mut(),
+            290,
+            526,
+            80,
+            24,
+            SWP_NOZORDER,
+        );
     }
 
     set_checked(warn, cfg.warn_enabled);
@@ -392,9 +450,8 @@ fn read_config(state: &DialogState) -> UserConfig {
     let work_mins = parse_f64(state.work, 20.0);
     let snooze_mins = parse_f64(state.snooze, 3.0);
     let afk_mins = parse_f64(state.afk, 3.0);
-    let clamp_u8 = |hwnd: HWND, fallback: u8| -> u8 {
-        parse_u32(hwnd, fallback as u32).min(255) as u8
-    };
+    let clamp_u8 =
+        |hwnd: HWND, fallback: u8| -> u8 { parse_u32(hwnd, fallback as u32).min(255) as u8 };
     UserConfig {
         work_secs: work_mins * 60.0,
         break_secs: parse_f64(state.break_secs, 20.0),
@@ -463,7 +520,12 @@ fn set_open_hwnd(hwnd: HWND) {
     }
 }
 
-unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     unsafe {
         match msg {
             WM_CREATE => {
@@ -633,6 +695,7 @@ pub fn close() {
     }
 }
 
+/// True while the Win32 settings window exists or is opening.
 pub fn is_open() -> bool {
     if let Ok(slot) = OPEN_HWND.lock() {
         let hwnd = bits_to_hwnd(*slot);
@@ -645,3 +708,7 @@ pub fn is_open() -> bool {
 pub fn take_result() -> Option<SettingsDialogResult> {
     RESULT.lock().ok().and_then(|mut slot| slot.take())
 }
+
+/// Windows settings run on their own HWND thread, so the egui root does not
+/// need to re-register a deferred viewport each frame.
+pub fn keep_alive() {}

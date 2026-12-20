@@ -14,10 +14,8 @@ use crate::logutil;
 static GUARD: OnceLock<Option<UnixListener>> = OnceLock::new();
 
 fn socket_path() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
-        && !dir.is_empty()
-    {
-        return Some(PathBuf::from(dir).join("blink.sock"));
+    if let Some(dir) = crate::paths::xdg_runtime_dir() {
+        return Some(dir.join("blink.sock"));
     }
     // Fallback for sessions without XDG_RUNTIME_DIR.
     let user = std::env::var_os("USER").unwrap_or_default();

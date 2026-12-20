@@ -18,19 +18,19 @@ use x11rb::connection::Connection as _;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::screensaver::ConnectionExt as _;
 use x11rb::protocol::xinerama::ConnectionExt as _;
+use x11rb::protocol::xproto::{self, Font};
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageData, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask,
     Gcontext, PropMode, StackMode, Window, WindowClass,
 };
-use x11rb::protocol::xproto::{self, Font};
 use x11rb::rust_connection::RustConnection;
 
-use crate::config::{BREAK_FILL, INK_RGB};
+use crate::config::{BREAK_FILL, FULLSCREEN_COVER_SLACK, INK_RGB, TOAST_H, TOAST_MARGIN, TOAST_W};
 use crate::logutil;
+use crate::platform::MonitorBounds;
 use crate::platform::linux::system_events::idle_seconds_from_logind;
 use crate::platform::linux::{
-    backend, main_x11_window, root_of, scale, with_xconn, x11_window_from_frame, xscreen,
-    Backend, MonitorBounds,
+    Backend, backend, main_x11_window, root_of, scale, with_xconn, x11_window_from_frame, xscreen,
 };
 
 static WARNED_DIM: AtomicBool = AtomicBool::new(false);
@@ -52,11 +52,16 @@ fn atom(conn: &RustConnection, name: &str) -> Option<u32> {
 
 fn alloc_color(conn: &RustConnection, [r, g, b]: [u8; 3]) -> Option<u32> {
     let cmap = conn.setup().roots[xscreen()].default_colormap;
-    conn.alloc_color(cmap, u16::from(r) * 257, u16::from(g) * 257, u16::from(b) * 257)
-        .ok()?
-        .reply()
-        .ok()
-        .map(|r| r.pixel)
+    conn.alloc_color(
+        cmap,
+        u16::from(r) * 257,
+        u16::from(g) * 257,
+        u16::from(b) * 257,
+    )
+    .ok()?
+    .reply()
+    .ok()
+    .map(|r| r.pixel)
 }
 
 // ---- window chrome -----------------------------------------------------------
@@ -81,7 +86,8 @@ pub fn suppress_window_chrome(cc: &eframe::CreationContext<'_>) {
 
 /// Ask the WM (via a root client message) to add a `_NET_WM_STATE` atom.
 fn add_net_wm_state(conn: &RustConnection, root: Window, win: Window, state_name: &str) {
-    let (Some(wm_state), Some(state)) = (atom(conn, "_NET_WM_STATE"), atom(conn, state_name)) else {
+    let (Some(wm_state), Some(state)) = (atom(conn, "_NET_WM_STATE"), atom(conn, state_name))
+    else {
         return;
     };
     // _NET_WM_STATE_ADD = 1, source indication: application = 1
@@ -104,9 +110,7 @@ fn add_net_wm_state(conn: &RustConnection, root: Window, win: Window, state_name
 
 // ---- monitors ----------------------------------------------------------------
 
-/// Enumerate monitors (physical pixels). Kept for parity with the Windows
-/// platform layer; the dim overlays use the connection-local variant directly.
-#[allow(dead_code)]
+/// Enumerate monitors (physical pixels). Used by secondary dim overlays.
 pub fn enumerate_monitors() -> Vec<MonitorBounds> {
     if backend() == Backend::X11
         && let Some(monitors) = with_xconn(x11_monitors).flatten()
@@ -120,7 +124,10 @@ fn x11_monitors(conn: &RustConnection) -> Option<Vec<MonitorBounds>> {
     let root = root_of(conn)?;
 
     // RandR 1.5: active monitors with real positions.
-    if let Some(reply) = conn.randr_get_monitors(root, true).ok().and_then(|c| c.reply().ok())
+    if let Some(reply) = conn
+        .randr_get_monitors(root, true)
+        .ok()
+        .and_then(|c| c.reply().ok())
         && !reply.monitors.is_empty()
     {
         return Some(
@@ -138,7 +145,10 @@ fn x11_monitors(conn: &RustConnection) -> Option<Vec<MonitorBounds>> {
     }
 
     // Xinerama fallback (older drivers).
-    if let Some(reply) = conn.xinerama_query_screens().ok().and_then(|c| c.reply().ok())
+    if let Some(reply) = conn
+        .xinerama_query_screens()
+        .ok()
+        .and_then(|c| c.reply().ok())
         && !reply.screen_info.is_empty()
     {
         return Some(
@@ -183,6 +193,15 @@ fn wayland_monitors() -> Vec<MonitorBounds> {
         .unwrap_or_default()
 }
 
+/// Monitor whose rectangle contains `(x, y)`, or the first monitor as fallback.
+fn monitor_containing(monitors: &[MonitorBounds], x: f32, y: f32) -> Option<MonitorBounds> {
+    monitors
+        .iter()
+        .copied()
+        .find(|m| x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height)
+        .or_else(|| monitors.first().copied())
+}
+
 /// Physical bounds of the monitor containing the mouse cursor.
 pub fn cursor_monitor_bounds() -> Option<MonitorBounds> {
     if backend() == Backend::X11 {
@@ -190,16 +209,7 @@ pub fn cursor_monitor_bounds() -> Option<MonitorBounds> {
             let root = root_of(conn)?;
             let ptr = conn.query_pointer(root).ok()?.reply().ok()?;
             let monitors = x11_monitors(conn).unwrap_or_default();
-            monitors
-                .iter()
-                .copied()
-                .find(|m| {
-                    f32::from(ptr.root_x) >= m.x
-                        && f32::from(ptr.root_x) < m.x + m.width
-                        && f32::from(ptr.root_y) >= m.y
-                        && f32::from(ptr.root_y) < m.y + m.height
-                })
-                .or_else(|| monitors.first().copied())
+            monitor_containing(&monitors, f32::from(ptr.root_x), f32::from(ptr.root_y))
         })
         .flatten();
     }
@@ -263,12 +273,12 @@ pub fn other_fullscreen_window_on_monitor(
         let w = f32::from(geo.width);
         let h = f32::from(geo.height);
 
-        const SLACK: f32 = 8.0;
+        let slack = FULLSCREEN_COVER_SLACK as f32;
         Some(
-            x <= monitor.x + SLACK
-                && y <= monitor.y + SLACK
-                && x + w >= monitor.x + monitor.width - SLACK
-                && y + h >= monitor.y + monitor.height - SLACK,
+            x <= monitor.x + slack
+                && y <= monitor.y + slack
+                && x + w >= monitor.x + monitor.width - slack
+                && y + h >= monitor.y + monitor.height - slack,
         )
     })
     .flatten()
@@ -307,7 +317,7 @@ pub fn force_window_bounds_physical(frame: &eframe::Frame, x: f32, y: f32, w: f3
 
 /// X11 window id of the eframe window (used to exclude ourselves from the
 /// fullscreen check). `isize` keeps the cross-platform signature.
-pub fn hwnd_isize_from_frame(frame: &eframe::Frame) -> Option<isize> {
+pub fn native_window_id_from_frame(frame: &eframe::Frame) -> Option<isize> {
     x11_window_from_frame(frame).map(|w| w as isize)
 }
 
@@ -321,6 +331,7 @@ pub struct SecondaryDimOverlays {
 }
 
 impl SecondaryDimOverlays {
+    /// Empty overlay set. Windows are created on `show`.
     pub fn new() -> Self {
         Self {
             windows: Vec::new(),
@@ -328,10 +339,12 @@ impl SecondaryDimOverlays {
         }
     }
 
+    /// True after `show` for the current break.
     pub fn is_armed(&self) -> bool {
         self.armed
     }
 
+    /// Create dim windows on every monitor except `exclude`. No-op on Wayland.
     pub fn show(&mut self, exclude: MonitorBounds, alpha: f32) {
         self.clear();
         if backend() != Backend::X11 {
@@ -342,10 +355,11 @@ impl SecondaryDimOverlays {
             self.armed = true;
             return;
         }
+        let monitors = enumerate_monitors();
         let _ = with_xconn(|conn| {
             let root = root_of(conn)?;
             let bg = alloc_color(conn, BREAK_FILL)?;
-            for bounds in x11_monitors(conn).unwrap_or_default() {
+            for bounds in monitors.iter().copied() {
                 if bounds.approx_eq(exclude) {
                     continue;
                 }
@@ -359,6 +373,7 @@ impl SecondaryDimOverlays {
         self.armed = true;
     }
 
+    /// Update dim opacity to match the break overlay fade.
     pub fn set_alpha(&self, alpha: f32) {
         if self.windows.is_empty() {
             return;
@@ -389,6 +404,7 @@ impl SecondaryDimOverlays {
         });
     }
 
+    /// Destroy dim windows and disarm.
     pub fn clear(&mut self) {
         if self.windows.is_empty() {
             self.armed = false;
@@ -465,9 +481,9 @@ fn create_overlay_window(
 
 // ---- pre-break toast -----------------------------------------------------------
 
-const TOAST_W: i16 = 280;
-const TOAST_H: i16 = 60;
-const TOAST_MARGIN: i16 = 24;
+const TOAST_W_PX: i16 = TOAST_W as i16;
+const TOAST_H_PX: i16 = TOAST_H as i16;
+const TOAST_MARGIN_PX: i16 = TOAST_MARGIN as i16;
 
 /// Small bottom-right toast warning that a break is about to start (X11).
 /// No-op on Wayland.
@@ -479,6 +495,7 @@ pub struct PreBreakToast {
 }
 
 impl PreBreakToast {
+    /// Hidden toast. The X11 window is created on first `show`.
     pub fn new() -> Self {
         Self {
             win: None,
@@ -488,6 +505,7 @@ impl PreBreakToast {
         }
     }
 
+    /// Show or refresh the toast with `text`. No-op on Wayland.
     pub fn show(&mut self, text: &str) {
         if backend() != Backend::X11 {
             warn_once(
@@ -515,6 +533,7 @@ impl PreBreakToast {
         });
     }
 
+    /// Update toast text without recreating the window.
     pub fn set_text(&mut self, text: &str) {
         if self.text == text || self.win.is_none() {
             self.text = text.to_owned();
@@ -533,6 +552,7 @@ impl PreBreakToast {
         });
     }
 
+    /// Hide and destroy the toast window.
     pub fn hide(&mut self) {
         if self.win.is_none() {
             return;
@@ -566,25 +586,19 @@ impl Drop for PreBreakToast {
     }
 }
 
-fn create_toast_window(gc_slot: &mut Option<Gcontext>, font_slot: &mut Option<Font>) -> Option<Window> {
+fn create_toast_window(
+    gc_slot: &mut Option<Gcontext>,
+    font_slot: &mut Option<Font>,
+) -> Option<Window> {
     with_xconn(|conn| {
         let root = root_of(conn)?;
-        let monitor = {
-            let ptr = conn.query_pointer(root).ok()?.reply().ok()?;
-            let monitors = x11_monitors(conn).unwrap_or_default();
-            monitors
-                .iter()
-                .copied()
-                .find(|m| {
-                    f32::from(ptr.root_x) >= m.x
-                        && f32::from(ptr.root_x) < m.x + m.width
-                        && f32::from(ptr.root_y) >= m.y
-                        && f32::from(ptr.root_y) < m.y + m.height
-                })
-                .or_else(|| monitors.first().copied())?
-        };
-        let x = (monitor.x + monitor.width - f32::from(TOAST_W) - f32::from(TOAST_MARGIN)).round() as i16;
-        let y = (monitor.y + monitor.height - f32::from(TOAST_H) - f32::from(TOAST_MARGIN)).round() as i16;
+        let ptr = conn.query_pointer(root).ok()?.reply().ok()?;
+        let monitors = x11_monitors(conn).unwrap_or_default();
+        let monitor = monitor_containing(&monitors, f32::from(ptr.root_x), f32::from(ptr.root_y))?;
+        let x = (monitor.x + monitor.width - f32::from(TOAST_W_PX) - f32::from(TOAST_MARGIN_PX))
+            .round() as i16;
+        let y = (monitor.y + monitor.height - f32::from(TOAST_H_PX) - f32::from(TOAST_MARGIN_PX))
+            .round() as i16;
 
         let bg = alloc_color(conn, BREAK_FILL)?;
         let ink = alloc_color(conn, INK_RGB)?;
@@ -597,8 +611,8 @@ fn create_toast_window(gc_slot: &mut Option<Gcontext>, font_slot: &mut Option<Fo
             root,
             x,
             y,
-            TOAST_W as u16,
-            TOAST_H as u16,
+            TOAST_W_PX as u16,
+            TOAST_H_PX as u16,
             0,
             WindowClass::INPUT_OUTPUT,
             visual,
@@ -634,10 +648,10 @@ fn redraw_toast(conn: &RustConnection, win: Window, gc: Gcontext, _font: Font, t
         return;
     }
     // Clear to the window background, then draw the text centered.
-    let _ = conn.clear_area(false, win, 0, 0, TOAST_W as u16, TOAST_H as u16);
+    let _ = conn.clear_area(false, win, 0, 0, TOAST_W_PX as u16, TOAST_H_PX as u16);
     // "fixed" is ~6px per char; good enough for centering a short label.
     let text_w = (text.len() as i16).saturating_mul(6);
-    let x = ((TOAST_W - text_w) / 2).max(4);
-    let y = TOAST_H / 2 + 4;
+    let x = ((TOAST_W_PX - text_w) / 2).max(4);
+    let y = TOAST_H_PX / 2 + 4;
     let _ = conn.image_text8(win, gc, x, y, text.as_bytes());
 }

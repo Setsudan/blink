@@ -1,3 +1,8 @@
+//! Persisted user settings loaded from the app config JSON.
+//!
+//! Windows: `%APPDATA%\Blink\config.json`
+//! Linux: `$XDG_CONFIG_HOME/Blink/config.json` (or `~/.config/Blink/config.json`)
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -40,36 +45,55 @@ fn default_dnd_end() -> u8 {
     DND_END_HOUR
 }
 
+/// User-editable timings, overlay theme, and feature flags.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UserConfig {
+    /// Work interval between breaks, in seconds.
     pub work_secs: f64,
+    /// Break hold duration, in seconds.
     pub break_secs: f64,
+    /// Delay after a snooze, in seconds.
     pub snooze_secs: f64,
+    /// Maximum snoozes per work cycle.
     pub max_snoozes: u32,
+    /// Overlay fade-in duration, in seconds.
     pub fade_in_secs: f64,
+    /// Overlay fade-out duration, in seconds.
     pub fade_out_secs: f64,
+    /// Play chimes on break start and successful finish.
     #[serde(default = "default_true")]
     pub sound_enabled: bool,
+    /// Restart the work interval after this much keyboard/mouse idle time.
     #[serde(default = "default_afk_reset_secs")]
     pub afk_reset_secs: f64,
+    /// Register Blink to start at login.
     #[serde(default)]
     pub launch_on_startup: bool,
+    /// Enable Ctrl+Alt+B / Ctrl+Alt+P global hotkeys.
     #[serde(default = "default_true")]
     pub hotkeys_enabled: bool,
+    /// Show a toast shortly before a break starts.
     #[serde(default)]
     pub warn_enabled: bool,
+    /// Warning lead time, in seconds.
     #[serde(default = "default_warn_before_secs")]
     pub warn_before_secs: f64,
+    /// Overlay background RGB.
     #[serde(default = "default_overlay_bg")]
     pub overlay_bg_color: [u8; 3],
+    /// Overlay text RGB.
     #[serde(default = "default_overlay_ink")]
     pub overlay_ink_color: [u8; 3],
+    /// Message shown on the break overlay.
     #[serde(default = "default_break_message")]
     pub break_message: String,
+    /// Pause breaks during the configured hour window.
     #[serde(default)]
     pub dnd_enabled: bool,
+    /// DND start hour, 0-23.
     #[serde(default = "default_dnd_start")]
     pub dnd_start_hour: u8,
+    /// DND end hour, 0-23. Overnight windows are allowed when start > end.
     #[serde(default = "default_dnd_end")]
     pub dnd_end_hour: u8,
 }
@@ -100,6 +124,7 @@ impl Default for UserConfig {
 }
 
 impl UserConfig {
+    /// Load config.json, or write defaults when the file is missing or invalid.
     pub fn load_or_create() -> Self {
         let path = match config_path() {
             Some(path) => path,
@@ -110,28 +135,42 @@ impl UserConfig {
             match fs::read_to_string(&path) {
                 Ok(text) => match serde_json::from_str::<UserConfig>(&text) {
                     Ok(cfg) => return cfg.sanitized(),
-                    Err(err) => eprintln!("blink: invalid config at {}: {err}", path.display()),
+                    Err(err) => crate::logutil::log(&format!(
+                        "config: invalid config at {}: {err}",
+                        path.display()
+                    )),
                 },
-                Err(err) => eprintln!("blink: failed to read {}: {err}", path.display()),
+                Err(err) => crate::logutil::log(&format!(
+                    "config: failed to read {}: {err}",
+                    path.display()
+                )),
             }
         }
 
         let cfg = Self::default();
         if let Err(err) = cfg.save(&path) {
-            eprintln!("blink: failed to write {}: {err}", path.display());
+            crate::logutil::log(&format!(
+                "config: failed to write {}: {err}",
+                path.display()
+            ));
         }
         cfg
     }
 
+    /// Persist the current values to config.json.
     pub fn save_user(&self) {
         let Some(path) = config_path() else {
             return;
         };
         if let Err(err) = self.save(&path) {
-            eprintln!("blink: failed to write {}: {err}", path.display());
+            crate::logutil::log(&format!(
+                "config: failed to write {}: {err}",
+                path.display()
+            ));
         }
     }
 
+    /// Clamp timings and hours into the ranges the rest of the app expects.
     pub fn sanitized(mut self) -> Self {
         self.work_secs = self.work_secs.max(1.0);
         self.break_secs = self.break_secs.max(1.0);
@@ -139,7 +178,9 @@ impl UserConfig {
         self.fade_in_secs = self.fade_in_secs.max(0.05);
         self.fade_out_secs = self.fade_out_secs.max(0.05);
         self.afk_reset_secs = self.afk_reset_secs.max(1.0);
-        self.warn_before_secs = self.warn_before_secs.clamp(3.0, (self.work_secs - 1.0).max(3.0));
+        self.warn_before_secs = self
+            .warn_before_secs
+            .clamp(3.0, (self.work_secs - 1.0).max(3.0));
         self.dnd_start_hour = self.dnd_start_hour.min(23);
         self.dnd_end_hour = self.dnd_end_hour.min(23);
         if self.break_message.trim().is_empty() {
@@ -159,22 +200,7 @@ impl UserConfig {
 }
 
 fn config_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        let appdata = std::env::var_os("APPDATA")?;
-        Some(PathBuf::from(appdata).join("Blink").join("config.json"))
-    }
-    #[cfg(not(windows))]
-    {
-        // XDG: $XDG_CONFIG_HOME or ~/.config
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| !p.as_os_str().is_empty())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
-            })?;
-        Some(base.join("Blink").join("config.json"))
-    }
+    crate::paths::config_path()
 }
 
 #[cfg(test)]

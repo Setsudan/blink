@@ -1,12 +1,21 @@
+//! Fullscreen break layout versus the idle off-screen window.
+//!
+//! Monitor bounds from the OS are physical pixels. egui viewport commands use
+//! logical pixels, so this module converts between the two.
+
 use eframe::egui;
 
-use crate::config::{FADE_OUT_SHRINK_RATIO, IDLE_SIZE_SLACK, IDLE_WINDOW_SIZE, RESTORE_OK_FRAMES_NEEDED};
+use crate::config::{
+    FADE_OUT_SHRINK_RATIO, IDLE_SIZE_SLACK, IDLE_WINDOW_POS, IDLE_WINDOW_SIZE,
+    RESTORE_OK_FRAMES_NEEDED,
+};
 use crate::domain::{BreakPhase, BreakSession};
 use crate::platform::{
-    cursor_monitor_bounds, force_window_bounds, force_window_bounds_physical,
-    native_window_control, MonitorBounds,
+    MonitorBounds, cursor_monitor_bounds, force_window_bounds, force_window_bounds_physical,
+    native_window_control,
 };
 
+/// Tracks whether the native window is in break or idle layout.
 pub struct LayoutState {
     /// True while the native window is (or should be) in fullscreen break layout.
     break_layout: bool,
@@ -14,11 +23,12 @@ pub struct LayoutState {
     restore_ok_frames: u32,
     /// Monitor used for the current break overlay (logical pixels).
     break_monitor: Option<MonitorBounds>,
-    /// Same monitor in physical pixels for Win32 dim-window exclusion.
+    /// Same monitor in physical pixels for secondary dim-overlay exclusion.
     break_monitor_physical: Option<MonitorBounds>,
 }
 
 impl LayoutState {
+    /// Idle layout with no break monitor selected.
     pub fn new() -> Self {
         Self {
             break_layout: false,
@@ -28,14 +38,18 @@ impl LayoutState {
         }
     }
 
+    /// True while the window is (or should be) covering the break monitor.
     pub fn break_layout(&self) -> bool {
         self.break_layout
     }
 
+    /// Physical bounds of the break monitor, used to exclude it from dim overlays.
     pub fn break_monitor_physical(&self) -> Option<MonitorBounds> {
         self.break_monitor_physical
     }
 
+    /// Expand to the cursor monitor while a break is active, then restore idle size.
+    /// On Wayland the compositor owns geometry, so this asks for borderless fullscreen.
     pub fn sync(&mut self, session: &BreakSession, ctx: &egui::Context, frame: &eframe::Frame) {
         let shrink_during_fade = session.phase() == BreakPhase::FadeOut
             && session.phase_t() >= session.config().fade_out_secs * FADE_OUT_SHRINK_RATIO;
@@ -63,7 +77,7 @@ impl LayoutState {
         }
 
         // Shrink while the last of the fade is still on screen, then keep forcing
-        // idle geometry until Win32 actually yields a tiny HWND.
+        // idle geometry until the native window reports the idle size.
         self.break_layout = true;
         apply_idle_bounds(ctx, frame);
 
@@ -175,13 +189,7 @@ fn apply_break_bounds(
         if let Some(phys) = physical {
             force_window_bounds_physical(frame, phys.x, phys.y, phys.width, phys.height);
         } else {
-            force_window_bounds(
-                frame,
-                logical.x,
-                logical.y,
-                logical.width,
-                logical.height,
-            );
+            force_window_bounds(frame, logical.x, logical.y, logical.width, logical.height);
         }
     } else {
         // Wayland: the compositor owns position; ask for borderless fullscreen.
@@ -200,12 +208,15 @@ fn apply_idle_bounds(ctx: &egui::Context, frame: &eframe::Frame) {
     ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
     ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(size));
     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(-32.0, -32.0)));
+    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+        IDLE_WINDOW_POS[0],
+        IDLE_WINDOW_POS[1],
+    )));
     if native_window_control() {
         force_window_bounds(
             frame,
-            -32.0,
-            -32.0,
+            IDLE_WINDOW_POS[0],
+            IDLE_WINDOW_POS[1],
             IDLE_WINDOW_SIZE[0],
             IDLE_WINDOW_SIZE[1],
         );
